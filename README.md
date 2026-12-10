@@ -65,7 +65,7 @@ Skal gjøres i dev før produksjon - alltid!
    ```shell
    kubectl apply -f gcloud.yaml
    ```
-5. Oppdater network policy med riktige IP-adresser for BEGGE databaser. IP-adresser finner man i oversikten over databaseinstanser i GCP Console. Oppdater network-dev.yaml eller network-prod.yaml med riktige public IP-adresser.
+5. Sjekk de offentlige IP-adressene til både kilde- og målinstansen i GCP Console. Oppdater `network-dev.yaml` eller `network-prod.yaml` hvis adressene ikke stemmer med egress-regelen for TCP-port `3307`.
 6. Apply network policy
    ```shell
    kubectl apply -f network-<dev/prod>.yaml
@@ -90,6 +90,7 @@ Skal gjøres i dev før produksjon - alltid!
    ```shell
    kubectl exec -it <PODNAVN> -c gcloud -- sh
    ```
+   Bytt ut `PODNAVN` med navnet fra forrige steg, og fjern vinkelparentesene.
 6. Autentiser servicebrukeren:
    ```shell
    gcloud auth activate-service-account <SERVICE_USER_FULLT_NAVN> --key-file /var/run/secrets/nais.io/migration-user/user
@@ -100,43 +101,43 @@ Skal gjøres i dev før produksjon - alltid!
     ```
 8. Finn connection name for kildedatabasen:
    ```shell
-   gcloud sql instances describe <KILDEINSTANS> --format="get(connectionName)" --project <PROJECT_ID>
+   gcloud sql instances describe KILDEINSTANS --format="get(connectionName)" --project PROJECT_ID
    ```
    Eksempel dev:
    ```shell
-   gcloud sql instances describe etterlatte-vedtaksvurdering --format="get(connectionName)" --project <PROJECT_ID>
+   gcloud sql instances describe etterlatte-vedtaksvurdering --format="get(connectionName)" --project etterlatte-dev-9b0b
    ```
-9. Start proxy mot kildedatabasen:
+9. Start Cloud SQL Auth Proxy v2 mot kildeinstansen. Bytt `KILDE_CONNECTION_NAME` med verdien fra forrige steg, uten vinkelparenteser. La proxyen kjøre i forgrunnen så du ser eventuelle feil.
    ```shell
-   cloud_sql_proxy -enable_iam_login -instances=<CONNECTION_NAME>=tcp:5432 &
+   cloud-sql-proxy --auto-iam-authn \
+     --credentials-file /var/run/secrets/nais.io/migration-user/user \
+     --port 5432 \
+     KILDE_CONNECTION_NAME
    ```
-10. Test tilkobling mot kildedatabasen (valgfritt):
+10. Når proxyen lytter på port `5432`, åpne en ny `kubectl exec`-sesjon i samme pod og test tilkoblingen. Bruk kortnavnet til IAM-brukeren (uten `.gserviceaccount.com`). Med `-d` angir du navnet på PostgreSQL-databasen, ikke instansens `connectionName`.
    ```shell
-   psql -h localhost -p 5432 -U <SERVICEBRUKER_KORTNAVN> -d <KILDEDATABASE>
+   psql -h 127.0.0.1 -p 5432 -U SERVICEBRUKER_KORTNAVN -d KILDEDATABASE \
+     -c 'SELECT current_database(), current_user;'
    ```
-11. Dump data fra kildedatabasen:
+11. Dump data fra kildedatabasen i sesjonen der du kjørte `psql`. Bruk samme brukernavn og databasenavn som i testen.
    ```shell
-   pg_dump --format=custom -h localhost -p 5432 -U <USER> -d vedtaksvurdering -f /data/dump-custom.sql --data-only --exclude-table-data=flyway_schema_history && echo "data er dumpet"
+   pg_dump --format=custom -h 127.0.0.1 -p 5432 -U SERVICEBRUKER_KORTNAVN -d KILDEDATABASE -f /data/dump-custom.sql --data-only --exclude-table-data=flyway_schema_history && echo "data er dumpet"
    ```
-12. Drep cloud_sql_proxy for å frigjøre port 5432:
-    ```shell
-    ls -l /proc/*/exe
-    ```
-    Finn PID fra path (eks. /proc/123/exe betyr PID er 123), kjør deretter:
-    ```shell
-    kill -9 <PID>
-    ```
+12. Stopp proxyen med `Ctrl+C` i sesjonen der den kjører, slik at port `5432` blir ledig.
 13. Finn connection name for måldatabasen:
     ```shell
-    gcloud sql instances describe <MÅLINSTANS> --format="get(connectionName)" --project <PROJECT_ID>
+    gcloud sql instances describe MAALINSTANS --format="get(connectionName)" --project PROJECT_ID
     ```
-14. Start proxy mot måldatabasen:
+14. Start proxyen i forgrunnen mot målinstansen. Bytt `MAAL_CONNECTION_NAME` med verdien fra forrige steg.
     ```shell
-    cloud_sql_proxy -enable_iam_login -instances=<CONNECTION_NAME>=tcp:5432 &
+    cloud-sql-proxy --auto-iam-authn \
+      --credentials-file /var/run/secrets/nais.io/migration-user/user \
+      --port 5432 \
+      MAAL_CONNECTION_NAME
     ```
-15. Last opp data til måldatabasen:
+15. Test tilkoblingen som i steg 10, men med navnet på måldatabasen. Last deretter inn data i samme sesjon:
     ```shell
-    pg_restore -h localhost -U <USER> -d sakogbehandlinger -p 5432 --data-only /data/dump-custom.sql
+    pg_restore -h 127.0.0.1 -U SERVICEBRUKER_KORTNAVN -d MAALDATABASE -p 5432 --data-only /data/dump-custom.sql
     ```
 16. Slett SQL-dump fra pod:
     ```shell
@@ -181,6 +182,21 @@ kubectl delete -f network-<dev/prod>.yaml
 ```
 
 ## Kjente feil
+
+#### Proxyen starter ikke, eller `psql` får `Connection refused`
+
+`cloud_sql_proxy: not found` betyr at du bruker kommandonavnet fra v1. Imaget i `gcloud.yaml` har v2, som heter `cloud-sql-proxy`. Hvis `psql` får `Connection refused` på `127.0.0.1:5432`, sjekk at proxyen lytter i samme pod før du feilsøker IP-adressene.
+
+#### Proxyen får timeout mot instansen på TCP-port 3307
+
+Sammenlign instansens offentlige IP (type `PRIMARY`) med adressen i `network-dev.yaml` eller `network-prod.yaml`. Eksempel for Beregning i dev:
+
+```shell
+gcloud sql instances describe etterlatte-beregning \
+  --project etterlatte-dev-9b0b --format='yaml(ipAddresses)'
+```
+
+At `gcloud sql instances describe` svarer, viser at du når Cloud SQL Admin API. Det bekrefter ikke at podden når databaseinstansen.
 
 #### Feil: "error: invalid command \N"
 

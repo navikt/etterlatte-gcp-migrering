@@ -32,9 +32,9 @@ spec:
       # Her må man legge til public ips for dber man ønsker å connecte mot med cloud-sql-proxy
       to:
         - ipBlock:
-            cidr: 34.88.197.141/32
+            cidr: 34.88.227.158/32 # Behandling
         - ipBlock:
-            cidr: 35.228.224.1/32
+            cidr: 34.88.181.6/32 # Beregning
     - to:
         - namespaceSelector: {}
           podSelector:
